@@ -40,7 +40,7 @@ app.use(requestLogger());
 
 // ─── Packets ─────────────────────────────────────────────────────────────────
 
-app.get("/api/packets", async (req, res) => {
+app.get("/api/seeds", async (req, res) => {
   const category = req.query.category as string | undefined;
   const claimedParam = req.query.claimed as string | undefined;
   const claimed =
@@ -48,7 +48,7 @@ app.get("/api/packets", async (req, res) => {
   res.json(await listPackets(db, { category, claimed }));
 });
 
-app.get("/api/packets/:id", async (req, res) => {
+app.get("/api/seeds/:id", async (req, res) => {
   const packet = await getPacket(db, Number(req.params.id));
   if (!packet) {
     res.status(404).json({ error: "Not found" });
@@ -57,7 +57,7 @@ app.get("/api/packets/:id", async (req, res) => {
   res.json(packet);
 });
 
-app.post("/api/packets", async (req, res) => {
+app.post("/api/seeds", async (req, res) => {
   const result = PacketBodySchema.safeParse(req.body);
   if (!result.success) {
     res.status(400).json({ error: result.error.issues.map((i) => i.message).join("; ") });
@@ -66,7 +66,7 @@ app.post("/api/packets", async (req, res) => {
   res.status(201).json(await createPacket(db, result.data));
 });
 
-app.put("/api/packets/:id", async (req, res) => {
+app.put("/api/seeds/:id", async (req, res) => {
   const result = PacketBodySchema.safeParse(req.body);
   if (!result.success) {
     res.status(400).json({ error: result.error.issues.map((i) => i.message).join("; ") });
@@ -86,14 +86,14 @@ app.put("/api/packets/:id", async (req, res) => {
   }
 });
 
-app.delete("/api/packets/:id", async (req, res) => {
+app.delete("/api/seeds/:id", async (req, res) => {
   await deletePacket(db, Number(req.params.id));
   res.status(204).send();
 });
 
 // ─── Claiming ────────────────────────────────────────────────────────────────
 
-app.post("/api/packets/:id/claim", async (req, res) => {
+app.post("/api/seeds/:id/claim", async (req, res) => {
   const result = ClaimBodySchema.safeParse(req.body);
   if (!result.success) {
     res.status(400).json({ error: result.error.issues.map((i) => i.message).join("; ") });
