@@ -1,0 +1,198 @@
+# ============================================================
+# SeedSwap CI pipeline
+# ============================================================
+# Runs on every pull request to main (and again after a merge)
+# so a change is checked before it can reach the shared branch.
+#
+# Stages (each is its own job, so a pull request shows one
+# check per stage and the failing stage is easy to spot):
+#   1. Backend unit tests  - service rules (validation, claims)
+#   2. Frontend build      - TypeScript type check + Vite bundle
+#   3. End-to-end tests    - real servers + Chromium: API
+#                            contract, user workflows, concurrency
+#   4. ci (gate)           - passes only if stages 1-3 all passed
+#
+# Stages 1 and 2 run side by side; stage 3 starts only when both
+# pass, so a cheap failure stops the pipeline before the slower
+# browser tests. Branch protection on main requires these checks.
+# ============================================================
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer push to the same branch cancels the older, now
+# out-of-date run instead of queueing behind it.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The pipeline only reads the code; it never writes to the repo.
+permissions:
+  contents: read
+
+jobs:
+  # ----------------------------------------------------------
+  # STAGE 1: Backend unit tests
+  # Calls the service functions directly against a fresh
+  # in-memory database. Fast (well under a second of test time),
+  # and it catches broken business rules such as an empty name
+  # being accepted or a packet being claimed twice.
+  # ----------------------------------------------------------
+  backend-tests:
+    name: Backend unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      # npm ci installs exactly what package-lock.json lists, so
+      # CI tests the same dependency versions every time.
+      - name: Install backend dependencies
+        run: npm ci
+
+      - name: Run backend unit tests
+        run: npm test
+
+  # ----------------------------------------------------------
+  # STAGE 2: Frontend build
+  # "npm run build" runs tsc -b (type check) and then vite build.
+  # It catches type errors, bad imports, and anything else that
+  # would stop the app from being deployed. The compiled files
+  # are uploaded as the "build-output" artifact.
+  # ----------------------------------------------------------
+  frontend-build:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Type-check and build
+        run: npm run build
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-output
+          path: frontend/dist
+          if-no-files-found: error
+
+  # ----------------------------------------------------------
+  # STAGE 3: End-to-end tests
+  # Playwright starts the real backend (fresh test database) and
+  # the Vite dev server, then drives Chromium through the API
+  # integration, claim-flow, and concurrent-claim tests. This is
+  # the only stage that checks the pieces work together, such as
+  # the frontend calling the routes the backend actually serves.
+  # ----------------------------------------------------------
+  e2e-tests:
+    name: End-to-end tests
+    needs: [backend-tests, frontend-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+            e2e/package-lock.json
+
+      # Playwright's webServer runs the backend and the frontend,
+      # so all three packages need their dependencies.
+      - name: Install backend dependencies
+        run: npm ci
+        working-directory: backend
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Install e2e dependencies
+        run: npm ci
+        working-directory: e2e
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: e2e
+
+      # The starter config sets no reporter, so ask for the list
+      # output in the log plus an HTML report to upload.
+      - name: Run end-to-end tests
+        run: npx playwright test --reporter=list,html
+        working-directory: e2e
+
+      # Uploaded on success and failure, so a failed run always
+      # comes with a report that shows which test broke and why.
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: e2e/playwright-report/
+          retention-days: 7
+
+  # ----------------------------------------------------------
+  # GATE: ci
+  # One check that summarizes the whole pipeline. It runs even
+  # when a stage fails or is skipped and passes only if every
+  # stage passed, so a skipped stage can never count as a pass.
+  # Branch protection requires it along with the three stages.
+  # ----------------------------------------------------------
+  ci:
+    name: ci
+    if: ${{ always() }}
+    needs: [backend-tests, frontend-build, e2e-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that every stage passed
+        env:
+          BACKEND: ${{ needs.backend-tests.result }}
+          FRONTEND: ${{ needs.frontend-build.result }}
+          E2E: ${{ needs.e2e-tests.result }}
+        run: |
+          echo "Backend unit tests: $BACKEND"
+          echo "Frontend build:     $FRONTEND"
+          echo "End-to-end tests:   $E2E"
+          if [ "$BACKEND" != success ] || [ "$FRONTEND" != success ] || [ "$E2E" != success ]; then
+            echo "::error::At least one pipeline stage did not pass."
+            exit 1
+          fi
+          echo "All stages passed."
