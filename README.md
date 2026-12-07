@@ -47,6 +47,19 @@ cd backend && npm test
 cd e2e && npm install && npx playwright install chromium && npx playwright test
 ```
 
+## Continuous Integration
+
+Every pull request to `main` runs the GitHub Actions workflow in `.github/workflows/ci.yml`:
+
+| Stage | Check | What it catches |
+|-------|-------|-----------------|
+| 1 | Backend unit tests | Broken service rules, such as an empty name being accepted or a packet claimed twice |
+| 2 | Frontend build | TypeScript errors, bad imports, and anything that stops `vite build` |
+| 3 | End-to-end tests | The pieces not working together: API routes, the claim workflow, concurrent claims |
+| — | `ci` | Passes only when stages 1 to 3 all pass |
+
+Stages 1 and 2 run side by side, and stage 3 starts only when both pass. Branch protection on `main` requires all four checks, so a pull request cannot be merged until the pipeline is green. Each run uploads the built frontend (`build-output`) and the Playwright HTML report (`playwright-report`) as artifacts.
+
 ## Overview
 
 SeedSwap is a seed-packet-sharing app where gardeners post available seed packets and others can claim them. The application and all tests are fully implemented. Your task is to build a CI/CD pipeline around it using GitHub Actions.
